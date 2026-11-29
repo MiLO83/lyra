@@ -3,6 +3,81 @@
 Single-file WebGL2 demo of the realtime-render half of the Lyra-2-Lite pipeline.
 Implements per-pixel DDA voxel raymarching with a 256³ procedural test atlas.
 
+## Photoreal mug and Gaussian playback
+
+Run these commands from this directory with Blender 4.5 LTS and FFmpeg.
+The Cycles scene builds its own geometry, lighting and materials. The
+Gaussian baker uses the resulting images and known cameras as its input.
+
+```sh
+mkdir -p frames
+blender -b --factory-startup --python-exit-code 1 --python render_enamel_mug.py -o frames/frame_ -F PNG -a
+ffmpeg -framerate 24 -i frames/frame_%04d.png -frames:v 120 -c:v libx264 -crf 16 -pix_fmt yuv420p -movflags +faststart enamel-orbit.mp4
+blender -b --factory-startup --python-exit-code 1 --python render_enamel_mug.py --python bake_mug_splats.py -- frames enamel-mug.ply
+uv run --no-project --python 3.11 --with numpy --with numba python render_mug_splats.py enamel-mug.ply enamel-splats.mp4
+```
+
+The PLY holds tangent-aligned Gaussians with first-order spherical harmonic
+color. Its NPZ companion holds the camera path. The baker uses twelve views
+for fitting and four different views to compare appearance errors on matched
+surface cells. The splat video shows the observed part of the mug on a neutral
+background. The reference video includes the windowsill and garden.
+
+To benchmark the same 38,441 splats with CUDA, run `python bench_mug_splats_cuda.py enamel-mug.ply` in this directory with PyTorch, Triton, NumPy and Numba installed. Use `--width 1920 --height 1080` for the larger frame. The benchmark includes projection, sorting, compositing and per-frame GPU synchronization. It excludes display, video encoding and the warm-up pass.
+
+## Render the CUDA scrolling window
+
+From the `Lyra-2` directory, run the following with a CUDA-enabled PyTorch
+environment containing Triton, NumPy and Pillow. Triton's first run also
+requires a C compiler and matching Python development headers.
+
+```sh
+python -m lyra_2_lite.voxel_renderer.render_spatial_window \
+    --grid 512 --width 1920 --height 1080 --output window-mug.png
+```
+
+To render the original ten-second voxel video from the same directory as the command above, run `python -m lyra_2_lite.voxel_renderer.render_voxel_orbit window-mug-orbit.mp4`. FFmpeg must be on the path.
+
+The script bakes a synthetic mug and windowsill into RGBA voxels and casts
+one first-hit ray through the center of each output pixel. It renders again
+after evicting the whole window to RAM and reloading it, then checks the
+images for exact equality. The reported median covers seven warm GPU draws.
+Scene creation, transfers and PNG encoding take additional time.
+
+Grid sizes of 128, 256, 512 and 1024 cells per axis use 8 MiB, 64 MiB,
+512 MiB and 4 GiB of GPU voxel storage, respectively. The renderer also
+uses output buffers and host memory for modified chunks. The browser demo
+below uses its own procedural scenes.
+
+### Use the mug orbit as Lyra-2 input
+
+From `Lyra-2`, export a first frame, its measured camera-Z depth, camera
+intrinsics, captions, and 161 poses tracing the ten-second loop at 16 fps.
+Depth and camera translations use the same world units. Sky pixels have zero
+depth. Run the exporter and inference in separate processes so the 4 GiB
+voxel window is released before the generator loads.
+
+```sh
+scene=lyra_2_lite/voxel_renderer/mug-lyra
+python -m lyra_2_lite.voxel_renderer.export_lyra_orbit "$scene"
+python -m lyra_2._src.inference.lyra2_custom_traj_inference \
+    --input_image_path "$scene/first_frame.png" \
+    --trajectory_path "$scene/trajectory.npz" \
+    --captions_path "$scene/captions.json" \
+    --use_trajectory_depth --pose_scale 1 --resolution 480,832 \
+    --fps 16 --num_frames 161 --experiment lyra2 \
+    --checkpoint_dir checkpoints/model --output_path outputs/mug-lyra \
+    --lora_paths checkpoints/lora/realism_boost.safetensors checkpoints/lora/detail_enhancer.safetensors \
+    --lora_weights 0.4 0.4 \
+    --low-vram int4 --offload --offload_when_prompt --offload_da3_diffusion
+```
+
+Inference requires the Lyra environment and checkpoints. The exported PNG
+has the voxel scene's baked colors. To condition on a photographic appearance,
+pass a photorealistic first frame registered to that same camera and geometry.
+The measured depth seeds frame zero. Later cache updates use Lyra's usual DA3
+path, so the generated views can depart from the voxel surfaces.
+
 ## Usage
 
 Open `index.html` in any modern browser (Chrome / Edge / Firefox).

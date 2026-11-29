@@ -96,6 +96,22 @@ def load_trajectory(
     return w2c, intrinsics
 
 
+def load_rendered_seed(trajectory_path, rgb, target_hw):
+    """Read first-frame camera-Z depth in pose units. Zero marks a missed ray."""
+    with np.load(trajectory_path, allow_pickle=False) as data:
+        depth = data["first_depth"]
+        if depth.shape != rgb.shape[:2] or depth.shape != (int(data["image_height"]), int(data["image_width"])):
+            raise ValueError("first_depth, first-frame RGB and trajectory dimensions must match")
+        if not np.isfinite(depth).all() or np.any(depth < 0) or not np.any(depth > 0):
+            raise ValueError("first_depth must contain finite nonnegative depths and at least one hit")
+        depth = torch.from_numpy(depth.astype(np.float32))
+    height, width = target_hw
+    resized = cv2.resize(rgb, (width, height), interpolation=cv2.INTER_LINEAR)
+    image = torch.from_numpy(resized).permute(2, 0, 1).unsqueeze(0).float() / 255
+    depth = F.interpolate(depth[None, None], size=target_hw, mode="nearest-exact")[0, 0]
+    return image, depth
+
+
 # ---------------------------------------------------------------------------
 # Argument parser
 # ---------------------------------------------------------------------------
@@ -138,6 +154,9 @@ def parse_arguments() -> argparse.Namespace:
     parser.add_argument("--pose_scale", type=float, default=1.1,
                         help="Scale factor applied to w2c translation vectors.")
     parser.add_argument("--resolution", type=str, default="480,832", help="H,W")
+    parser.add_argument("--use_trajectory_depth", action="store_true",
+                        help="Use first_depth from the trajectory NPZ to seed the spatial cache. "
+                             "Depth and camera translations must use the same units; use --pose_scale 1.")
     parser.add_argument("--context_parallel_size", type=int, default=1)
     parser.add_argument("--lora_paths", type=str, default=None, nargs="+")
     parser.add_argument("--lora_weights", type=float, default=None, nargs="+")
@@ -227,6 +246,8 @@ def _apply_dmd_defaults(args):
 
 if __name__ == "__main__":
     args = parse_arguments()
+    if args.use_trajectory_depth and args.pose_scale != 1.0:
+        raise ValueError("Rendered camera-Z depth requires --pose_scale 1 to preserve scene units")
     _apply_dmd_defaults(args)
 
     if args.debug:
@@ -311,7 +332,7 @@ if __name__ == "__main__":
 
     # ---- Optionally load MoGe model for depth scale alignment ----
     moge_model = None
-    if args.use_moge_scale:
+    if args.use_moge_scale and not args.use_trajectory_depth:
         from lyra_2._src.inference.depth_utils import load_moge_model
         moge_device = model.tensor_kwargs.get("device", "cuda" if torch.cuda.is_available() else "cpu")
         moge_model = load_moge_model(moge_device)
@@ -362,13 +383,15 @@ if __name__ == "__main__":
         rgb = cv2.cvtColor(bgr, cv2.COLOR_BGR2RGB)
         rgb_t = torch.from_numpy(rgb)
 
-        # ---- Depth & intrinsics for the first frame (via DA3) ----
-        log.info("Running DA3 single-image depth...", rank0_only=True)
-        image_chw01, depth_hw, _K_33_da3, mask_hw = _da3_infer_depth_intrinsics_single(
-            da3_model=da3_model,
-            img_rgb_uint8=rgb_t,
-            target_hw=(target_h, target_w),
-        )
+        if args.use_trajectory_depth:
+            image_chw01, depth_hw = load_rendered_seed(traj_file, rgb, (target_h, target_w))
+        else:
+            log.info("Running DA3 single-image depth...", rank0_only=True)
+            image_chw01, depth_hw, _K_33_da3, mask_hw = _da3_infer_depth_intrinsics_single(
+                da3_model=da3_model,
+                img_rgb_uint8=rgb_t,
+                target_hw=(target_h, target_w),
+            )
         H, W = image_chw01.shape[-2:]
 
         # ---- Optionally align DA3 depth to MoGe scale ----
