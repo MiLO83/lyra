@@ -25,6 +25,22 @@ background. The reference video includes the windowsill and garden.
 
 To benchmark the same 38,441 splats with CUDA, run `python bench_mug_splats_cuda.py enamel-mug.ply` in this directory with PyTorch, Triton, NumPy and Numba installed. Use `--width 1920 --height 1080` for the larger frame. The benchmark includes projection, sorting, compositing and per-frame GPU synchronization. It excludes display, video encoding and the warm-up pass.
 
+## Generate a small scene from one image
+
+[Watch the mug camera move](single-image-mug/world.mp4) or download the [Gaussian PLY](single-image-mug/world.ply) and its [camera track](single-image-mug/world.npz). The only scene input was [this mug still](enamel-orbit.png). The camera moves about six degrees to either side of the source view. Wider moves can reveal stretched surfaces and gaps around edges. The single view supplies no observations of the far side of the mug.
+
+From this directory, use a Python environment with NumPy, SciPy, Pillow, PyTorch, torchvision, Transformers 5, huggingface_hub and onnxruntime. For the CUDA video preview also install Triton, Numba and FFmpeg. Triton needs a C compiler and matching Python headers.
+
+```sh
+python image_to_world.py enamel-orbit.png single-image-mug --preview
+```
+
+For another image, set `--point X Y` to a point inside the main foreground object. Coordinates run from 0 to 1, from the top left. The default selects the center. Omit `--preview` to build the PLY and camera track on a CPU or GPU.
+
+The exporter estimates relative depth, segments the foreground and paints the hidden background and image margins once. It projects both layers into the same camera space using an assumed 58° horizontal field of view. Splats keep fixed positions and colors during playback. You can inspect the [foreground mask](single-image-mug/foreground.png) and [completed background](single-image-mug/background.jpg). The shadows from the input can remain visible in the completed background.
+
+On first use the script downloads pinned revisions of three Apache-2.0 models. [Depth Anything V2 Small](https://huggingface.co/depth-anything/Depth-Anything-V2-Small-hf) · [Segment Anything ViT-B](https://huggingface.co/facebook/sam-vit-base) · [LaMa ONNX](https://huggingface.co/Carve/LaMa-ONNX)
+
 ## Render the CUDA scrolling window
 
 From the `Lyra-2` directory, run the following with a CUDA-enabled PyTorch
